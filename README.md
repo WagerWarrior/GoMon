@@ -1,129 +1,152 @@
 <p align="center">
-  <img src="design/gomon/gomon-icon.png" alt="GoMon" width="128" />
+  <img src="design/gomon/gomon-icon.png" alt="GoMon, a green leaf with two eyes" width="112" />
 </p>
 
 <h1 align="center">GoMon</h1>
 
-<p align="center"><strong>The design call agent with governed team memory.</strong></p>
+<p align="center"><strong>A voice teammate for design calls that remembers what the team decided.</strong></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MongoDB-Atlas-47A248?logo=mongodb&logoColor=white" alt="MongoDB Atlas" />
-  <img src="https://img.shields.io/badge/ElevenLabs-API-000000" alt="ElevenLabs" />
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Recall.ai-meeting%20bot-6C47FF" alt="Recall.ai" />
-  <img src="https://img.shields.io/badge/Agents%20in%20Context-Toronto%20Nov%202026-00ED64" alt="Agents in Context Toronto hackathon" />
+  <img src="apps/worker/public/cards/listening.jpg" alt="GoMon's camera tile in a call. It says Listening, and asks people to say Hey Gomon." width="720" />
 </p>
 
-<p align="center">
-  <img src="apps/worker/public/cards/listening.jpg" alt="GoMon listening in a design call: say Hey GoMon to ask anything" width="720" />
-</p>
+GoMon joins an engineering design call on Google Meet. It writes down decisions, requirements and risks as people say them, and checks each one against what the team has already agreed. If a new idea would break a locked decision or a customer requirement, it says so out loud. When the team agrees on something, GoMon can lock the decision, open a GitHub issue and post to Slack.
 
-Built at **Agents in Context Toronto** (MongoDB hackathon), Nov 14 2026, Lane 2: Memory You Can Govern.
+Three of us built it in a day at Agents in Context Toronto, a MongoDB hackathon, on November 14, 2026. All company data in this repo is synthetic.
 
-GoMon joins an engineering design call as a voice teammate. It writes decisions, requirements, and risks to MongoDB Atlas as they are said, checks them against the team's canonical memory, and speaks when someone talks to it. If a new idea would break a locked decision or a customer requirement, it raises that once, at a pause. When the team agrees, it can lock the decision and file a GitHub issue and a Slack update through a policy checked, audited outbox.
+## An example
 
-All company context in this repo is synthetic (`seed/`). Full product spec: [`spec.md`](spec.md).
+This is the design review we demo, using a made-up customer called Globex.
 
-## What it does
+1. The team chats. GoMon transcribes and stays quiet.
+2. Someone asks, "Hey Gomon, what did we discuss in our previous meetings about Globex?" It answers from past calls, including a question about EU data residency that was left open.
+3. Someone suggests keeping Globex in a US region with a read replica in the EU. GoMon speaks up, because a stored requirement says Globex data stays in the EU.
+4. The team settles on a separate EU cluster. GoMon posts in the meeting chat that it's locking the decision. Anyone can say "wait" in the next 10 seconds to stop it.
+5. The decision is saved with a short decision record, and the GitHub issue and Slack post are queued.
 
-- Sits in Google Meet as a voice participant (Recall.ai bot)
-- Hears the room with the ElevenLabs Scribe speech to text API
-- Speaks back with the ElevenLabs text to speech API, played into the call
-- Writes structured memory (decisions, requirements, risks, constraints) to Atlas as the call happens
-- Retrieves that memory so it changes the next answer, not just the prompt
-- Locks a decision by consensus, with a veto window
-- Files GitHub issues and Slack posts only after a policy check, with an audit trail
-- Shows the live session, memory, and workflows in a web workspace
+The full script is in [`docs/demo-script.md`](docs/demo-script.md).
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    Meet[Google Meet] <--> Bot[Recall.ai bot]
-    Meet --> Scribe[ElevenLabs Scribe]
-    Scribe -->|transcript| Worker[Agent worker]
-    Bot -->|transcript webhook| Page[Bot page]
-    Page --> Worker
-    Worker <--> Atlas[(MongoDB Atlas<br/>governed memory)]
-    Worker -->|text to speech| Voice[ElevenLabs TTS]
-    Voice -->|mp3 via Recall Output Audio| Bot
-    Atlas -->|change streams over SSE| Web[Live workspace]
-    Atlas -->|actions outbox| Outbox[Connectors]
-    Outbox --> GH[GitHub issues]
-    Outbox --> Slack[Slack]
+    Meet[Google Meet] -->|tab audio and mic| Ears[Ears page<br/>ElevenLabs Scribe]
+    Ears -->|finished sentences| Worker[Agent worker<br/>Claude]
+    Worker <-->|memory and state| Atlas[(MongoDB Atlas)]
+    Worker -->|ElevenLabs speech| Bot[Recall.ai bot]
+    Bot -->|voice and camera tile| Meet
+    Atlas -->|change streams| Web[Live workspace]
+    Atlas -->|actions outbox| Out[Connectors]
+    Out --> GitHub
+    Out --> Slack
 ```
 
-The usual live path needs no public tunnel: open the local ears page, share the Meet tab with audio, and ElevenLabs Scribe transcribes the meeting and your mic. If you set `PUBLIC_BASE_URL` and run a stable tunnel, Recall can also send transcripts through `apps/bot-page`.
+The default setup needs no public URL. A page on one laptop in the call captures the audio, and ElevenLabs Scribe transcribes it. If you have a stable public URL, Recall.ai can send transcripts to `apps/bot-page` instead.
 
-## Key features
+| Folder | What it does |
+|---|---|
+| [`apps/worker`](apps/worker/README.md) | The agent. Listens, searches memory, answers, locks decisions |
+| [`apps/bot-page`](apps/bot-page/README.md) | Recall.ai webhook and voice server, with no npm dependencies |
+| [`apps/web`](apps/web/README.md) | Next.js workspace that shows the call, memory and actions live |
+| [`apps/connectors`](apps/connectors/README.md) | The only code that writes to GitHub or Slack |
 
-**Governed memory.** Every memory has a `teamId` and `projectId`. Vector Search and Atlas Search always pre-filter on them, so one team's memory cannot leak into another's.
+## The parts worth reading
 
-**Correct and forget.** "GoMon, correct that" writes a new version. "Forget that" tombstones the memory. Both run in a transaction with audit rows and leave retrieval at once. Call scratch expires by TTL unless it is locked.
+**Memory has rules, and the database enforces some of them.** A decision made on a call can't be saved as active without a record of who locked it, when, and who was there. That check is an Atlas validator, so a bug in the app can't skip it. See [`setup.ts`](apps/worker/scripts/setup.ts).
 
-**Proof that memory changed behavior.** The same proposal is flagged only when memory is on, and the reply cites the stored decision. A correction changes the next answer. Each reply records the memory ids it used.
+**Correcting and forgetting keep history.** A correction adds a new version and retires the old one. Forgetting marks a memory as forgotten. Each runs in one transaction with its audit entry, and the old text drops out of search because every query asks for active memories only. See [`governance.ts`](apps/worker/src/governance.ts).
 
-**Audited actions.** A sent GitHub or Slack action has to pass a policy check first. The outbox is idempotent, and a reviewer can reconstruct what ran, why, and under whose authority.
+**Search is filtered before it runs.** GoMon combines vector search and text search with `$rankFusion`. The team and project filters sit inside both searches, so another team's memory never enters the results. See [`retrieve.ts`](apps/worker/src/retrieve.ts).
 
-**Voice with a floor.** GoMon stays quiet until someone says "Hey GoMon," with the conflict exception above. "Stop," or talking over it, cuts the clip. A short chime plays when it hears its name.
+**Agreement alone can't override a requirement.** If a proposal has a serious conflict with team memory, "agreed, let's do that" won't lock it. Someone has to tell GoMon to lock it in. See [`agent.ts`](apps/worker/src/agent.ts).
 
-## Tech stack
+**GitHub and Slack writes go through an outbox.** Each action is claimed once, checked against a policy that denies by default, then sent. A retry first looks for the earlier attempt, so a crash doesn't file the same issue twice. See [`outbox.ts`](apps/connectors/src/outbox.ts).
 
-- **Language:** TypeScript (Node 22+)
-- **Memory and state:** MongoDB Atlas. Replica set transactions, JSON schema validators, TTL and unique indexes, change streams with stored resume tokens, Automated Embedding (`voyage-4`), Atlas Search and Vector Search fused with `$rankFusion`
-- **Voice:** ElevenLabs API. Scribe realtime speech to text, and text to speech (`/v1/text-to-speech`) rendered as mp3
-- **Meeting presence:** Recall.ai bot, with Output Audio into Google Meet
-- **Apps:** `apps/worker` (agent worker), `apps/bot-page` (Recall bot and webhooks), `apps/web` (live workspace), `apps/connectors` (GitHub and Slack outbox)
+**The wake word is matched by sound.** Recall's fast transcription never spelled "Gomon" correctly in our live tests. We got "goman", "gourmand" and "so man". So the code compares consonants and edit distance, and is looser after a "hey". See [`wake.ts`](apps/worker/src/wake.ts).
 
-## Quickstart
+## Run it
 
-Copy `.env.example` to `.env` in the repo root and fill in your own keys. Never commit `.env`. The names you will most likely need are `MONGODB_URI`, `MONGODB_DB`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `RECALL_API_KEY`, `RECALL_REGION`, `LLM_PROVIDER`, `LLM_API_KEY`, `GITHUB_TOKEN`, `GITHUB_REPO`, `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `WORKER_TOKEN`, and `VOICE_OUT`.
+You need Node 22 or later, Chrome, and accounts for MongoDB Atlas, Anthropic, ElevenLabs and Recall.ai. The Atlas cluster has to support Automated Embedding and `$rankFusion`. We used MongoDB 9.0.
+
+Copy `.env.example` to `.env` in the repo root and fill in:
+
+| For | Variables |
+|---|---|
+| Memory and answers | `MONGODB_URI`, `LLM_API_KEY` (Anthropic) |
+| Voice and meetings | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `RECALL_API_KEY`, `RECALL_REGION` |
+| GitHub and Slack (optional) | `GITHUB_TOKEN`, `GITHUB_REPO`, `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` |
+
+Set `GITHUB_REPO` and `SLACK_CHANNEL_ID` to your own. The example file has ours.
+
+Create the database, load the sample data and start the worker:
 
 ```bash
-cd apps/worker && npm install && npm run setup && npm run seed
+cd apps/worker
+npm install
+npm run setup
+npm run seed
 VOICE_OUT=recall npm start
 ```
 
-```bash
-cd apps/web && npm install && npm run dev
-```
+In a second terminal, start the workspace at `http://localhost:3000`:
 
 ```bash
-cd apps/connectors && npm install && npm start
+cd apps/web
+npm install
+npm run dev
 ```
+
+In a third, start the connectors if you want GitHub and Slack. `workflows:seed` makes every locked decision file an issue and post to Slack:
 
 ```bash
-cd apps/worker && npm run join -- https://meet.google.com/<code> my-call "Design review"
+cd apps/connectors
+npm install
+npm run workflows:seed
+npm start
 ```
 
-Admit GoMon in Meet, then open `http://localhost:3001/ears?callId=my-call` in Chrome on the same laptop and share the Meet tab with audio. Watch the session at `http://localhost:3000/sessions/my-call`.
-
-Without a meeting, replay the demo as typed utterances:
+Then send GoMon to a meeting:
 
 ```bash
-cd apps/worker && npm run say -- my-call --script
+cd apps/worker
+npm run join -- https://meet.google.com/<code> my-call "Design review"
 ```
 
-More detail lives in the app READMEs: [worker](apps/worker/README.md), [bot page](apps/bot-page/README.md), [web](apps/web/README.md), [connectors](apps/connectors/README.md).
+Admit GoMon in Meet. Open `http://localhost:3001/ears?callId=my-call` in Chrome on a laptop in the call and share the Meet tab with audio. Headphones help.
 
-## Demo
+### Try it without a meeting
 
-The live demo is a design review about EU data residency for a synthetic tenant, Globex.
+This plays a short typed conversation about API rate limits. Start the worker with plain `npm start` so it doesn't try to speak into a call, then run:
 
-1. Small talk is transcribed and stays silent.
-2. "Hey GoMon, what did we discuss in our previous meetings about Globex?" recalls prior decisions and an open residency question from memory.
-3. A proposal to keep Globex in a US region with an EU read replica is flagged, because it conflicts with a stored requirement that Globex data stay in the EU.
-4. The team agrees on a separate EU Atlas cluster. GoMon locks the decision after a veto window, writes an ADR, and files the GitHub issue and Slack update.
-5. "Hey GoMon, what ADRs do we have on data residency?" finds the new record in artifact search.
+```bash
+cd apps/worker
+npm run say -- my-call --script
+```
 
-Walkthrough: [`docs/demo-script.md`](docs/demo-script.md) and [`docs/demo-walkthrough.md`](docs/demo-walkthrough.md).
+### Tests
+
+These two suites need no keys or network:
+
+```bash
+cd apps/bot-page && npm test
+cd apps/worker && npm install && npm test
+```
+
+The tests in `apps/web` and `apps/connectors` also need a local MongoDB replica set.
+
+## Limits
+
+This is a hackathon build.
+
+- We only tested it in Google Meet.
+- The default setup needs a laptop in the call to share the meeting audio.
+- Saying "stop" cuts GoMon off. Talking over it doesn't, unless you set `BARGE_TALK_OVER=on`. We turned that off because it kept cutting answers short in our demo.
+- Search can take up to a minute to index a new memory, so the worker also reads recent ones directly.
 
 ## Team
 
-- [Max Naidenov](https://github.com/naidx0) ([@naidx0](https://github.com/naidx0)), workspace and connectors
-- [Tamir Azbel](https://github.com/WagerWarrior) ([@WagerWarrior](https://github.com/WagerWarrior)), Recall bot and voice
-- [Robert Reder](https://github.com/Roppax) ([@Roppax](https://github.com/Roppax)), Atlas and agent worker
+- **[Tamir Azbel](https://github.com/WagerWarrior)** built the Recall.ai bot server in `apps/bot-page`: signed webhooks, speech streamed from ElevenLabs into the call, and the first version of the wake word matcher.
+- **[Max Naidenov](https://github.com/naidx0)** built the workspace and connectors, and much of how the worker behaves on a live call.
+- **[Robert Reder](https://github.com/Roppax)** built the Atlas schema, search and the agent worker.
 
-## Acknowledgments
-
-Built at Agents in Context Toronto, a MongoDB hackathon hosted with Cerebral Valley, on Nov 14 2026. Thank you MongoDB and Cerebral Valley, and thank you ElevenLabs and Recall.ai for the APIs GoMon uses to hear and speak in the call.
+Thanks to MongoDB and Cerebral Valley for hosting, and to ElevenLabs and Recall.ai for the APIs.
